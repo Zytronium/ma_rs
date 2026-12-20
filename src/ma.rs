@@ -1,5 +1,5 @@
 use bevy::prelude::*;
-use bevy::window::{CursorOptions, PresentMode, PrimaryWindow, WindowResolution};
+use bevy::window::{PresentMode, WindowResolution};
 
 
 pub struct MainPlugin;
@@ -35,10 +35,6 @@ struct Speed {
 fn setup(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
-
-/*fn hide_cursor(mut cursor_options: Single<&mut CursorOptions, With<PrimaryWindow>>) {
-    cursor_options.visible = false;
-}*/
 
 fn game(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.spawn((
