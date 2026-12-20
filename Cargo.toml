@@ -1,0 +1,22 @@
+[package]
+name = "ma_rs"
+version = "0.0.1"
+edition = "2024"
+
+[[bin]]
+name = "mars"
+path = "src/ma.rs"
+
+[dependencies]
+bevy = { version = "0.20.1", features = ["dynamic_linking"] }
+rand = "0.10.5"
+
+[profile.dev]
+opt-level = 1
+
+[profile.dev.package."*"]
+opt-level = 3
+
+[profile.release]
+codegen-units = 1
+lto = "thin"
