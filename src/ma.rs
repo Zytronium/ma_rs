@@ -16,7 +16,7 @@ pub struct StartGame;
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, game);
-        app.add_systems(Update, (player_input, move_player).chain());
+        app.add_systems(Update, (player_input, move_player, orientate_player).chain());
     }
 }
 
@@ -44,7 +44,7 @@ fn game(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.spawn((
         Sprite {
             image: asset_server.load("astronaut_front.png"),
-            custom_size: Some(Vec2::new(7. * 4., 16. * 4.)),
+            custom_size: Some(Vec2::new(7. * 5., 16. * 5.)),
             ..default()
         },
         Transform::from_xyz(0., 0., 0.),
@@ -79,6 +79,20 @@ fn move_player(mut query: Query<(&Player, &mut Transform)>, time: Res<Time>) {
 
     transform.translation.x += player.velocity.x * time_delta;
     transform.translation.y += player.velocity.y * time_delta;
+}
+
+fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, asset_server: Res<AssetServer>) {
+    let Ok((player, mut sprite)) = query.single_mut() else {return; };
+
+    if player.velocity.x > 0. {
+        sprite.image = asset_server.load("astronaut_right.png");
+    } else if player.velocity.x < 0. {
+        sprite.image = asset_server.load("astronaut_left.png");
+    } else if player.velocity.y > 0. {
+        sprite.image = asset_server.load("astronaut_back.png");
+    } else if player.velocity.y < 0. {
+        sprite.image = asset_server.load("astronaut_front.png");
+    }
 }
 
 fn main() {
