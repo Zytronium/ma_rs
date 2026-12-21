@@ -1,8 +1,12 @@
 mod map;
 
+use map::{SolidGrid, TILE_SIZE};
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
+use bevy::audio::Volume;
 
+const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
+const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
 
 pub struct MainPlugin;
 
@@ -17,8 +21,7 @@ pub struct StartGame;
 
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (load_player_textures, game).chain());
-        app.add_systems(Startup, map::load_map);
+        app.add_systems(Startup, (map::load_map, load_player_textures, game, start_music).chain());
         app.add_systems(Update, (player_input, move_player, orientate_player).chain());
     }
 }
@@ -75,6 +78,13 @@ fn game(mut commands: Commands, textures: Res<PlayerTextures>) {
     ));
 }
 
+fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
+    commands.spawn((
+        AudioPlayer::new(asset_server.load("music/chopsticks.mp3")),
+        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.333)),
+        ));
+}
+
 fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, &Speed)>) { // &Speed could be optional, but it's always used in games that need to move the player sprite, so it's always needed for this function.
     let mut dir = Vec2::ZERO;
     let (mut player, spd) = query.single_mut().unwrap();
@@ -95,19 +105,31 @@ fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, 
 fn move_player(
     mut player_query: Query<(&Player, &mut Transform)>,
     mut camera_query: Query<&mut Transform, (With<Camera2d>, Without<Player>)>,
+    solids: Res<SolidGrid>,
     time: Res<Time>,
 ) {
     let (player, mut player_pos) = player_query.single_mut().unwrap();
     let mut camera = camera_query.single_mut().unwrap();
     let time_delta = time.delta_secs();
+    let mut pos = player_pos.translation.truncate();
+
+    // Try and see if player movement will collide
+    let try_x = Vec2::new(pos.x + player.velocity.x * time_delta, pos.y);
+    if !hits_wall(try_x, &solids) {
+        pos.x = try_x.x;
+    }
+    let try_y = Vec2::new(pos.x, pos.y + player.velocity.y * time_delta);
+    if !hits_wall(try_y, &solids) {
+        pos.y = try_y.y;
+    }
 
     // Move player
-    player_pos.translation.x += player.velocity.x * time_delta;
-    player_pos.translation.y += player.velocity.y * time_delta;
+    player_pos.translation.x = pos.x;
+    player_pos.translation.y = pos.y;
 
     // Recenter camera over player
-    camera.translation.x += player.velocity.x * time_delta;
-    camera.translation.y += player.velocity.y * time_delta;
+    camera.translation.x = pos.x;
+    camera.translation.y = pos.y;
 }
 
 fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<PlayerTextures>) {
@@ -128,6 +150,24 @@ fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<Play
     if sprite.image != *target {
         sprite.image = target.clone();
     }
+}
+
+fn hits_wall(pos: Vec2, solids: &SolidGrid) -> bool {
+    let center = pos + HITBOX_OFFSET;
+    let min = center - HITBOX_HALF;
+    let max = center + HITBOX_HALF - Vec2::new(0.001, 0.001); // so touching an edge isn't a hit
+
+    let (x0, x1) = ((min.x / TILE_SIZE).floor() as i32, (max.x / TILE_SIZE).floor() as i32);
+    let (y0, y1) = ((min.y / TILE_SIZE).floor() as i32, (max.y / TILE_SIZE).floor() as i32);
+
+    for cx in x0..=x1 {
+        for cy in y0..=y1 {
+            if solids.0.contains(&(cx, cy)) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn main() {
