@@ -75,7 +75,7 @@ pub struct MapTile;
 pub struct Solid;
 
 pub fn load_map(mut commands: Commands, asset_server: Res<AssetServer>) {
-    let map: TiledMap = serde_json::from_str(include_str!("../assets/maps/test_room.tmj")).expect("Failed to parse test_room.tmj");
+    let map: TiledMap = serde_json::from_str(include_str!("../assets/maps/starting_zone.tmj")).expect("Failed to parse starting_zone.tmj");
 
     let mut lookup: HashMap<u32, TileInfo> = HashMap::new();
     let load = |p: &str| -> Handle<Image> {
