@@ -3635,6 +3635,8 @@ version = "0.0.1"
 dependencies = [
  "bevy",
  "rand",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
