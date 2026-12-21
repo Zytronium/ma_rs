@@ -59,7 +59,7 @@ struct Speed {
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera2d,
-        Transform::from_xyz(80. * 4., 80. * 5., 0.),
+        Transform::from_xyz(80. * 9., 80. * 6., 0.),
     ));
 }
 
@@ -70,7 +70,7 @@ fn game(mut commands: Commands, textures: Res<PlayerTextures>) {
             custom_size: Some(Vec2::new(7. * 5., 16. * 5.)),
             ..default()
         },
-        Transform::from_xyz(80. * 4., 80. * 5., 0.),
+        Transform::from_xyz(80. * 5.5, 80. * 14., 0.),
         Player { velocity: Vec2::ZERO },
         Speed {
             normal: 250.,
