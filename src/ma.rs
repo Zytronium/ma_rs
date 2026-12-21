@@ -1,12 +1,13 @@
 mod map;
 
-use map::{SolidGrid, TILE_SIZE};
+use map::{Door, DoorState, SolidGrid, TILE_SIZE};
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::audio::Volume;
 
 const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
 const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
+const DOOR_RADIUS: f32 = TILE_SIZE * 1.5;
 
 pub struct MainPlugin;
 
@@ -22,7 +23,7 @@ pub struct StartGame;
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (map::load_map, load_player_textures, game, start_music).chain());
-        app.add_systems(Update, (player_input, move_player, orientate_player).chain());
+        app.add_systems(Update, (player_input, move_player, update_doors, orientate_player).chain());
     }
 }
 
@@ -149,6 +150,50 @@ fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<Play
 
     if sprite.image != *target {
         sprite.image = target.clone();
+    }
+}
+
+fn update_doors(
+    time: Res<Time>,
+    player_q: Query<&Transform, With<Player>>,
+    mut doors: Query<(&mut Door, &mut Sprite, &Transform), Without<Player>>,
+    mut solids: ResMut<SolidGrid>,
+) {
+    let Ok(player) = player_q.single() else { return; };
+    let player_pos = player.translation.truncate();
+
+    for (mut door, mut sprite, transform) in &mut doors {
+        let near = player_pos.distance(transform.translation.truncate()) < DOOR_RADIUS;
+
+        match door.state {
+            DoorState::Closed if near => {
+                door.state = DoorState::Opening;
+                door.timer.reset();
+                sprite.image = door.opening.clone();
+            }
+            DoorState::Opening => {
+                door.timer.tick(time.delta());
+                if door.timer.is_finished() {
+                    door.state = DoorState::Open;
+                    sprite.image = door.open.clone();
+                    solids.0.remove(&door.cell);
+                }
+            }
+            DoorState::Open if !near => {
+                door.state = DoorState::Closing;
+                door.timer.reset();
+                sprite.image = door.opening.clone();
+                solids.0.insert(door.cell);
+            }
+            DoorState::Closing => {
+                door.timer.tick(time.delta());
+                if door.timer.is_finished() {
+                    door.state = DoorState::Closed;
+                    sprite.image = door.closed.clone();
+                }
+            }
+            _ => {}
+        }
     }
 }
 
