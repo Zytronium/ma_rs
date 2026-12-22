@@ -210,7 +210,7 @@ pub fn load_zone(
                 tile.insert(Door {
                     cell: (col as i32, cell_y as i32),
                     state: DoorState::Closed,
-                    timer: Timer::from_seconds(0.5, TimerMode::Once),
+                    timer: Timer::from_seconds(0.333, TimerMode::Once),
                     closed: d.closed.clone(),
                     opening: d.opening.clone(),
                     open: d.open.clone(),
