@@ -1,6 +1,6 @@
 mod map;
 
-use map::{Door, DoorState, SolidGrid, TILE_SIZE};
+use map::{Door, DoorState, SolidGrid, TILE_SIZE, ZoneData, MapTile, load_zone};
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::audio::Volume;
@@ -23,7 +23,15 @@ pub struct StartGame;
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (map::load_map, load_player_textures, game, start_music).chain());
-        app.add_systems(Update, (player_input, move_player, update_doors, orientate_player).chain());
+        app.add_systems(Update, (update_doors, player_input, move_player, orientate_player, detect_triggers, run_transition).chain());
+        /* Update systems order reasoning:
+         * 1. we run update_doors first so players can enter a door one frame earlier than if we updated doors after moving the player. This is a personal preference and doesn't really matter much since it's only 1 frame of difference.
+         * 2. player_input comes next, before move_player since we have to record input before we can use it to move the player
+         * 3. move_player is the next logical choice and should always be right after player_input
+         * 4. orientate_player is the next logical choice since we just moved the player
+         * 5. next, we want to detect any triggers
+         * 6. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
+         */
     }
 }
 
@@ -56,11 +64,34 @@ struct Speed {
     running: f32,
 }
 
+#[derive(Component)]
+struct Curtain;
+
+#[derive(Resource)]
+struct Transition {
+    timer: Timer,
+    fading_out: bool,
+    target_map: String,
+    target_spawn: String,
+}
+
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera2d,
         Transform::from_xyz(80. * 9., 80. * 6., 0.),
     ));
+
+    commands.spawn((
+        Curtain,
+        Node {
+            position_type: PositionType::Absolute,
+            width: Val::Percent(100.),
+            height: Val::Percent(100.),
+            ..default()
+        },
+        BackgroundColor(Color::BLACK.with_alpha(0.)),
+        GlobalZIndex(99), // Future UI overlay might be 100 if we want the overlay to go under that
+        ));
 }
 
 fn game(mut commands: Commands, textures: Res<PlayerTextures>) {
@@ -86,7 +117,7 @@ fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
         ));
 }
 
-fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, &Speed)>) { // &Speed could be optional, but it's always used in games that need to move the player sprite, so it's always needed for this function.
+fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, &Speed)>, transition: Option<Res<Transition>>) {
     let mut dir = Vec2::ZERO;
     let (mut player, spd) = query.single_mut().unwrap();
     let mut speed: f32 = spd.normal;
@@ -94,13 +125,14 @@ fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, 
     // Apply running speed if left shift is held down
     if keys.pressed(KeyCode::ShiftLeft) { speed = spd.running }
 
-    // Apply velocity to player (will be read in move_player() later during this frame)
+    // Compute velocity for player (will be read in move_player() later during this frame)
     if keys.pressed(KeyCode::KeyW) { dir.y += speed }
     if keys.pressed(KeyCode::KeyA) { dir.x -= speed }
     if keys.pressed(KeyCode::KeyS) { dir.y -= speed }
     if keys.pressed(KeyCode::KeyD) { dir.x += speed }
 
-    player.velocity = dir;
+    // Only apply velocity if transition is not running
+    player.velocity = if transition.is_some() { Vec2::ZERO } else { dir };
 }
 
 fn move_player(
@@ -213,6 +245,88 @@ fn hits_wall(pos: Vec2, solids: &SolidGrid) -> bool {
         }
     }
     false
+}
+
+fn detect_triggers(
+    mut commands: Commands,
+    transition: Option<Res<Transition>>,
+    players: Query<&Transform, With<Player>>,
+    zone: Res<ZoneData>,
+) {
+    // Skip if already fading
+    if transition.is_some() { return; }
+
+    let Ok(player) = players.single() else { return; /* Maybe handle local multiplayer in the future? */ };
+    let player_hitbox = player.translation.truncate() + HITBOX_OFFSET;
+
+    for trigger in &zone.gateway_triggers {
+        let gap = (player_hitbox - trigger.center).abs();
+        if gap.x <= trigger.half_size.x && gap.y <= trigger.half_size.y {
+            // Log trigger, even (and especially) if something's invalid and nothing's going to happen
+            info!("Triggered gateway to {}", trigger.target_map);
+            
+            // Skip maps that don't exist
+            let path = format!("assets/maps/{}.tmj", trigger.target_map);
+            if !std::path::Path::new(&path).exists() { continue; }
+
+            commands.insert_resource(Transition {
+                timer: Timer::from_seconds(0.125, TimerMode::Once),
+                fading_out: true,
+                target_map: trigger.target_map.clone(),
+                target_spawn: trigger.target_spawn.clone(),
+            });
+            break;
+        }
+    }
+}
+
+fn run_transition(
+    mut commands: Commands,
+    time: Res<Time>,
+    asset_server: Res<AssetServer>,
+    transition: Option<ResMut<Transition>>,
+    mut curtains: Query<&mut BackgroundColor, With<Curtain>>,
+    mut players: Query<&mut Transform, With<Player>>,
+    old_tiles: Query<Entity, With<MapTile>>,
+) {
+    let Some(mut transition) = transition else { return; };
+    let Ok(mut curtain) = curtains.single_mut() else { return; };
+    let Ok(mut player) = players.single_mut() else { return; };
+
+    transition.timer.tick(time.delta());
+    let progress = transition.timer.fraction(); // 0.0 to 1.0
+    let alpha = if transition.fading_out { progress } else { 1.0 - progress };
+    curtain.0.set_alpha(alpha);
+
+    if !transition.timer.is_finished() { return; } // still fading
+
+    if !transition.fading_out {
+        commands.remove_resource::<Transition>();
+        return;
+    }
+
+    // Load new zone.
+    let Some(next) = load_zone(&mut commands, &transition.target_map, &asset_server) else { return; };
+
+    // Unload old zone
+    for tile in &old_tiles {
+        commands.entity(tile).despawn();
+    }
+
+    // Find spawn point in new zone's list
+    if let Some(&entrance_point) = next.gateway_spawn_points.get(&transition.target_spawn) {
+        let entrance_pos = entrance_point - HITBOX_OFFSET;
+        player.translation.x = entrance_pos.x;
+        player.translation.y = entrance_pos.y;
+    } else {
+        warn!("No gateway spawn point called {}", transition.target_spawn);
+    }
+
+    // Replace old zone data
+    commands.insert_resource(next);
+
+    transition.fading_out = false; // Now fade back in
+    transition.timer.reset();
 }
 
 fn main() {
