@@ -4,7 +4,10 @@ use map::{Door, DoorState, SolidGrid, TILE_SIZE, ZoneData, MapTile, load_zone};
 use bevy::prelude::*;
 use bevy::window::{PresentMode, WindowResolution};
 use bevy::audio::Volume;
+use bevy::camera::ScalingMode;
 
+const PIXEL_SCALE: f32 = 5.0;
+const VIEW_HEIGHT_GAME_PX: f32 = 160.0;
 const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
 const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
 const DOOR_RADIUS: f32 = TILE_SIZE * 1.5;
@@ -78,6 +81,12 @@ struct Transition {
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera2d,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::FixedVertical {
+                viewport_height: VIEW_HEIGHT_GAME_PX * PIXEL_SCALE,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
         Transform::from_xyz(80. * 9., 80. * 6., 0.),
     ));
 
