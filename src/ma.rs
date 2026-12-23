@@ -2,7 +2,7 @@ mod map;
 
 use map::{Door, DoorState, SolidGrid, TILE_SIZE, ZoneData, MapTile, load_zone};
 use bevy::prelude::*;
-use bevy::window::{PresentMode, WindowResolution};
+use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowResolution};
 use bevy::audio::Volume;
 use bevy::camera::ScalingMode;
 
@@ -126,7 +126,12 @@ fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
         ));
 }
 
-fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, &Speed)>, transition: Option<Res<Transition>>) {
+fn player_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mut query: Query<(&mut Player, &Speed)>,
+    mut windows: Query<&mut Window, With<PrimaryWindow>>,
+    transition: Option<Res<Transition>>,
+) {
     let mut dir = Vec2::ZERO;
     let (mut player, spd) = query.single_mut().unwrap();
     let mut speed: f32 = spd.normal;
@@ -142,6 +147,17 @@ fn player_input(keys: Res<ButtonInput<KeyCode>>, mut query: Query<(&mut Player, 
 
     // Only apply velocity if transition is not running
     player.velocity = if transition.is_some() { Vec2::ZERO } else { dir };
+
+    if keys.just_pressed(KeyCode::F11) {
+        if let Ok(mut window) = windows.single_mut() {
+            let current_mode = std::mem::replace(&mut window.mode, WindowMode::Windowed);
+            window.mode = match current_mode {
+                WindowMode::Windowed => WindowMode::BorderlessFullscreen(MonitorSelection::Current),
+                _ => WindowMode::Windowed,
+            };
+        }
+    }
+
 }
 
 fn move_player(
