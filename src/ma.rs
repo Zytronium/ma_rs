@@ -128,6 +128,7 @@ fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
 
 fn player_input(
     keys: Res<ButtonInput<KeyCode>>,
+    controllers: Query<&Gamepad>,
     mut query: Query<(&mut Player, &Speed)>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     transition: Option<Res<Transition>>,
@@ -135,17 +136,43 @@ fn player_input(
     let mut dir = Vec2::ZERO;
     let (mut player, spd) = query.single_mut().unwrap();
     let mut speed: f32 = spd.normal;
+    let mut joystick_len = 0.;
+
+    // ---- Gamepad controls ----
+    if let Some(controller) = controllers.iter().next() {
+        // Apply direction based on joystick direction
+        let joystick = controller.left_stick();
+        if joystick.length() >= 0.175 { // Deadzone
+            dir += joystick;
+            joystick_len = joystick.length();
+        }
+        dir += controller.dpad();
+
+        // Apply running speed if left joystick button is pressed
+        if controller.pressed(GamepadButton::South) {
+            speed = spd.running;
+        }
+    }
+    // Gamepad controls overrides keyboard controls. Keyboard left_shift to run can still apply while using gamepad joystick to move
+    if dir.x + dir.y == 0. { // no controller-based movement detected
+        // ---- Keyboard controls ----
+
+        // Compute velocity for player (will be read in move_player() later during this frame)
+        if keys.pressed(KeyCode::KeyW) { dir.y += 1. }
+        if keys.pressed(KeyCode::KeyA) { dir.x -= 1. }
+        if keys.pressed(KeyCode::KeyS) { dir.y -= 1. }
+        if keys.pressed(KeyCode::KeyD) { dir.x += 1. }
+    }
 
     // Apply running speed if left shift is held down
     if keys.pressed(KeyCode::ShiftLeft) { speed = spd.running }
 
-    // Compute velocity for player (will be read in move_player() later during this frame)
-    if keys.pressed(KeyCode::KeyW) { dir.y += 1. }
-    if keys.pressed(KeyCode::KeyA) { dir.x -= 1. }
-    if keys.pressed(KeyCode::KeyS) { dir.y -= 1. }
-    if keys.pressed(KeyCode::KeyD) { dir.x += 1. }
-
+    // Normalize direction and apply speed
     dir = dir.normalize_or_zero() * speed;
+    // Multiply speed by joystick length if using controller
+    if joystick_len > 0. {
+        dir *= joystick_len.clamp(0.0, 1.0);
+    }
 
     // Only apply velocity if transition is not running
     player.velocity = if transition.is_some() { Vec2::ZERO } else { dir };
