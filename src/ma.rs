@@ -222,10 +222,14 @@ fn move_player(
 fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<PlayerTextures>) {
     let Ok((player, mut sprite)) = query.single_mut() else {return; };
 
-    let target = if player.velocity.x > 0. {
-        &textures.right
-    } else if player.velocity.x < 0. {
-        &textures.left
+    let target = if player.velocity.x.abs() >= player.velocity.y.abs() {
+        if player.velocity.x > 0. {
+            &textures.right
+        } else if player.velocity.x < 0. {
+            &textures.left
+        } else {
+            return;
+        }
     } else if player.velocity.y > 0. {
         &textures.back
     } else if player.velocity.y < 0. {
