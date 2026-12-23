@@ -140,10 +140,12 @@ fn player_input(
     if keys.pressed(KeyCode::ShiftLeft) { speed = spd.running }
 
     // Compute velocity for player (will be read in move_player() later during this frame)
-    if keys.pressed(KeyCode::KeyW) { dir.y += speed }
-    if keys.pressed(KeyCode::KeyA) { dir.x -= speed }
-    if keys.pressed(KeyCode::KeyS) { dir.y -= speed }
-    if keys.pressed(KeyCode::KeyD) { dir.x += speed }
+    if keys.pressed(KeyCode::KeyW) { dir.y += 1. }
+    if keys.pressed(KeyCode::KeyA) { dir.x -= 1. }
+    if keys.pressed(KeyCode::KeyS) { dir.y -= 1. }
+    if keys.pressed(KeyCode::KeyD) { dir.x += 1. }
+
+    dir = dir.normalize_or_zero() * speed;
 
     // Only apply velocity if transition is not running
     player.velocity = if transition.is_some() { Vec2::ZERO } else { dir };
