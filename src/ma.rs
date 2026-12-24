@@ -87,7 +87,6 @@ fn setup(mut commands: Commands) {
             },
             ..OrthographicProjection::default_2d()
         }),
-        Transform::from_xyz(80. * 9., 80. * 6., 0.),
     ));
 
     commands.spawn((
@@ -103,14 +102,20 @@ fn setup(mut commands: Commands) {
         ));
 }
 
-fn game(mut commands: Commands, textures: Res<PlayerTextures>) {
+fn game(mut commands: Commands, textures: Res<PlayerTextures>, zone: Res<ZoneData>) {
+    let spawn_point = zone.gateway_spawn_points
+        .get("player_spawn")
+        .copied()
+        .expect("`player_spawn` spawn point must be set.");
+    let player_spawn_pos = spawn_point - HITBOX_OFFSET;
+
     commands.spawn((
         Sprite {
             image: textures.front.clone(),
             custom_size: Some(Vec2::new(7. * 5., 16. * 5.)),
             ..default()
         },
-        Transform::from_xyz(80. * 29.5, 80. * 30.5, 0.),
+        Transform::from_xyz(player_spawn_pos.x, player_spawn_pos.y, 0.),
         Player { velocity: Vec2::ZERO },
         Speed {
             normal: 250.,
