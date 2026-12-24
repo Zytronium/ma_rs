@@ -5,6 +5,8 @@ use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowResolution};
 use bevy::audio::Volume;
 use bevy::camera::ScalingMode;
+use bevy::winit::WINIT_WINDOWS;
+use winit::window::Icon;
 
 const PIXEL_SCALE: f32 = 5.0;
 const VIEW_HEIGHT_GAME_PX: f32 = 160.0;
@@ -392,6 +394,26 @@ fn run_transition(
     transition.timer.reset();
 }
 
+fn set_window_icon() {
+    let image = image::load_from_memory_with_format(
+        include_bytes!("../assets/icon.png"),
+        image::ImageFormat::Png,
+    )
+        .expect("Failed to load icon.png")
+        .into_rgba8();
+
+    let (width, height) = image.dimensions();
+    let icon = Icon::from_rgba(image.into_raw(), width, height)
+        .expect("Failed to create window icon from icon.png");
+
+    WINIT_WINDOWS.with(|winit_windows| {
+        let windows = winit_windows.borrow();
+        for window in windows.windows.values() {
+            window.set_window_icon(Some(icon.clone()));
+        }
+    });
+}
+
 fn main() {
     App::new()
         .add_plugins(
@@ -409,5 +431,6 @@ fn main() {
         )
         .add_plugins(MainPlugin)
         .add_plugins(StartGame)
+        .add_systems(Startup, set_window_icon)
         .run();
 }

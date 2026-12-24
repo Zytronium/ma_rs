@@ -3654,9 +3654,11 @@ name = "ma_rs"
 version = "0.0.1"
 dependencies = [
  "bevy",
+ "image",
  "rand",
  "serde",
  "serde_json",
+ "winit",
 ]
 
 [[package]]
