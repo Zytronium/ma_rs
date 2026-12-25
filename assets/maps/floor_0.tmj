@@ -834,7 +834,7 @@
          "margin":0,
          "name":"furniture",
          "spacing":0,
-         "tilecount":9,
+         "tilecount":10,
          "tileheight":16,
          "tiles":[
                 {
@@ -934,6 +934,18 @@
                         }]
                 }, 
                 {
+                 "id":9,
+                 "image":"..\/table_round.png",
+                 "imageheight":16,
+                 "imagewidth":16,
+                 "properties":[
+                        {
+                         "name":"solid",
+                         "type":"bool",
+                         "value":true
+                        }]
+                }, 
+                {
                  "id":8,
                  "image":"..\/wall_tv.png",
                  "imageheight":16,
@@ -949,7 +961,7 @@
         }, 
         {
          "columns":0,
-         "firstgid":23,
+         "firstgid":24,
          "grid":
             {
              "height":1,
