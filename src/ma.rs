@@ -1,5 +1,6 @@
 mod map;
 
+// ---- Imports ----
 use map::{Door, DoorState, SolidGrid, TILE_SIZE, ZoneData, MapTile, load_zone};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowResolution};
@@ -8,12 +9,15 @@ use bevy::camera::ScalingMode;
 use bevy::winit::WINIT_WINDOWS;
 use winit::window::Icon;
 
+// ---- Constants ----
 const PIXEL_SCALE: f32 = 5.0;
 const VIEW_HEIGHT_GAME_PX: f32 = 160.0;
 const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
 const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
 const DOOR_RADIUS: f32 = TILE_SIZE * 1.5;
+const ROVER_SIZE: Vec2 = Vec2::new(40. * 5., 40. * 5.);
 
+// ---- Plugins ----
 pub struct MainPlugin;
 
 impl Plugin for MainPlugin {
@@ -27,8 +31,8 @@ pub struct StartGame;
 
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (map::load_map, load_player_textures, game, start_music).chain());
-        app.add_systems(Update, (update_doors, player_input, move_player, orientate_player, detect_triggers, run_transition).chain());
+        app.add_systems(Startup, (map::load_map, load_player_textures, load_rover_textures, game, start_music).chain());
+        app.add_systems(Update, (update_doors, player_input, move_player, orientate_player, detect_triggers, transition_zones).chain());
         /* Update systems order reasoning:
          * 1. we run update_doors first so players can enter a door one frame earlier than if we updated doors after moving the player. This is a personal preference and doesn't really matter much since it's only 1 frame of difference.
          * 2. player_input comes next, before move_player since we have to record input before we can use it to move the player
@@ -40,38 +44,7 @@ impl Plugin for StartGame {
     }
 }
 
-#[derive(Resource)]
-struct PlayerTextures {
-    front: Handle<Image>,
-    back: Handle<Image>,
-    left: Handle<Image>,
-    right: Handle<Image>,
-}
-
-fn load_player_textures(mut commands: Commands, asset_server: Res<AssetServer>) {
-    commands.insert_resource(PlayerTextures {
-        front: asset_server.load("astronaut_front.png"),
-        back: asset_server.load("astronaut_back.png"),
-        left: asset_server.load("astronaut_left.png"),
-        right: asset_server.load("astronaut_right.png"),
-    });
-}
-
-#[derive(Component)]
-struct Player {
-    velocity: Vec2, // movement x, movement y
-}
-
-
-#[derive(Component)]
-struct Speed {
-    normal: f32,
-    running: f32,
-}
-
-#[derive(Component)]
-struct Curtain;
-
+// ---- Resources ----
 #[derive(Resource)]
 struct Transition {
     timer: Timer,
@@ -80,6 +53,64 @@ struct Transition {
     target_spawn: String,
 }
 
+#[derive(Resource)]
+struct PlayerTextures {
+    front: Handle<Image>,
+    back: Handle<Image>,
+    left: Handle<Image>,
+    right: Handle<Image>,
+}
+
+#[derive(Resource)]
+struct RoverTextures {
+    // NOTE: Will also have diagonal textures in the future
+    north_driving_1: Handle<Image>,
+    south_driving_1: Handle<Image>,
+    west_driving_1: Handle<Image>,
+    east_driving_1: Handle<Image>,
+    north_driving_2: Handle<Image>,
+    south_driving_2: Handle<Image>,
+    west_driving_2: Handle<Image>,
+    east_driving_2: Handle<Image>,
+    north_empty: Handle<Image>,
+    south_empty: Handle<Image>,
+    west_empty: Handle<Image>,
+    east_empty: Handle<Image>,
+}
+
+// ---- Components ----
+#[derive(Component)]
+struct Player {
+    velocity: Vec2,
+    // NOTE: May add health, hunger, thirst, and oxygen in future
+}
+
+#[derive(Component)]
+struct Rover {
+    velocity: Vec2,
+    occupied: bool,
+    loaded: bool,
+    // NOTE: May add fuel, structural integrity, and upgrades in future
+}
+
+#[derive(Component)]
+struct PlayerSpeed {
+    // slow: f32,
+    normal: f32,
+    running: f32,
+}
+
+#[derive(Component)]
+struct VehicleSpeed {
+    slow: f32,
+    normal: f32,
+    boosting: f32,
+}
+
+#[derive(Component)]
+struct Curtain;
+
+// ---- Pre-Game Setup ----
 fn setup(mut commands: Commands) {
     commands.spawn((
         Camera2d,
@@ -104,6 +135,7 @@ fn setup(mut commands: Commands) {
         ));
 }
 
+// ---- Main Game Setup ----
 fn game(mut commands: Commands, textures: Res<PlayerTextures>, zone: Res<ZoneData>) {
     let spawn_point = zone.gateway_spawn_points
         .get("player_spawn")
@@ -119,13 +151,14 @@ fn game(mut commands: Commands, textures: Res<PlayerTextures>, zone: Res<ZoneDat
         },
         Transform::from_xyz(player_spawn_pos.x, player_spawn_pos.y, 0.),
         Player { velocity: Vec2::ZERO },
-        Speed {
+        PlayerSpeed {
             normal: 250.,
             running: 400.,
         },
     ));
 }
 
+// ---- Systems ----
 fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.spawn((
         AudioPlayer::new(asset_server.load("music/chopsticks.mp3")),
@@ -136,7 +169,7 @@ fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
 fn player_input(
     keys: Res<ButtonInput<KeyCode>>,
     controllers: Query<&Gamepad>,
-    mut query: Query<(&mut Player, &Speed)>,
+    mut query: Query<(&mut Player, &PlayerSpeed)>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     transition: Option<Res<Transition>>,
 ) {
@@ -199,21 +232,27 @@ fn player_input(
 fn move_player(
     mut player_query: Query<(&Player, &mut Transform)>,
     mut camera_query: Query<&mut Transform, (With<Camera2d>, Without<Player>)>,
+    rover_query: Query<&Transform, (With<Rover>, Without<Player>, Without<Camera2d>)>,
     solids: Res<SolidGrid>,
     time: Res<Time>,
 ) {
     let (player, mut player_pos) = player_query.single_mut().unwrap();
     let mut camera = camera_query.single_mut().unwrap();
+    let rover_transform = rover_query.single().ok();
     let time_delta = time.delta_secs();
     let mut pos = player_pos.translation.truncate();
 
     // Try and see if player movement will collide
     let try_x = Vec2::new(pos.x + player.velocity.x * time_delta, pos.y);
-    if !hits_wall(try_x, &solids) {
+    if !hits_wall(try_x, &solids)
+        && rover_transform.map_or(true, |rover_transform| !hits_rover(try_x, rover_transform))
+    {
         pos.x = try_x.x;
     }
     let try_y = Vec2::new(pos.x, pos.y + player.velocity.y * time_delta);
-    if !hits_wall(try_y, &solids) {
+    if !hits_wall(try_y, &solids)
+        && rover_transform.map_or(true, |rover_transform| !hits_rover(try_y, rover_transform))
+    {
         pos.y = try_y.y;
     }
 
@@ -248,6 +287,32 @@ fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<Play
     if sprite.image != *target {
         sprite.image = target.clone();
     }
+}
+
+fn load_player_textures(mut commands: Commands, asset_server: Res<AssetServer>) {
+    commands.insert_resource(PlayerTextures {
+        front: asset_server.load("astronaut_front.png"),
+        back: asset_server.load("astronaut_back.png"),
+        left: asset_server.load("astronaut_left.png"),
+        right: asset_server.load("astronaut_right.png"),
+    });
+}
+
+fn load_rover_textures(mut commands: Commands, asset_server: Res<AssetServer>) {
+    commands.insert_resource(RoverTextures {
+        north_driving_1: asset_server.load("rover_driving_north_1.png"),
+        south_driving_1: asset_server.load("rover_driving_south_1.png"),
+        west_driving_1: asset_server.load("rover_driving_west_1.png"),
+        east_driving_1: asset_server.load("rover_driving_east_1.png"),
+        north_driving_2: asset_server.load("rover_driving_north_2.png"),
+        south_driving_2: asset_server.load("rover_driving_south_2.png"),
+        west_driving_2: asset_server.load("rover_driving_west_2.png"),
+        east_driving_2: asset_server.load("rover_driving_east_2.png"),
+        north_empty: asset_server.load("rover_north.png"),
+        south_empty: asset_server.load("rover_south.png"),
+        west_empty: asset_server.load("rover_west.png"),
+        east_empty: asset_server.load("rover_east.png"),
+    });
 }
 
 fn update_doors(
@@ -312,6 +377,16 @@ fn hits_wall(pos: Vec2, solids: &SolidGrid) -> bool {
     false
 }
 
+fn hits_rover(pos: Vec2, rover_transform: &Transform) -> bool {
+    let player_center = pos + HITBOX_OFFSET;
+    let rover_center = rover_transform.translation.truncate();
+    let rover_half = ROVER_SIZE / 2.0;
+    let delta = (player_center - rover_center).abs();
+
+    delta.x < HITBOX_HALF.x + rover_half.x
+        && delta.y < HITBOX_HALF.y + rover_half.y
+}
+
 fn detect_triggers(
     mut commands: Commands,
     transition: Option<Res<Transition>>,
@@ -345,13 +420,15 @@ fn detect_triggers(
     }
 }
 
-fn run_transition(
+fn transition_zones(
     mut commands: Commands,
     time: Res<Time>,
     asset_server: Res<AssetServer>,
     transition: Option<ResMut<Transition>>,
     mut curtains: Query<&mut BackgroundColor, With<Curtain>>,
     mut players: Query<&mut Transform, With<Player>>,
+    mut rover_query: Query<(&mut Transform, &mut Visibility, &mut Rover), (With<Rover>, Without<Player>)>,
+    rover_textures: Res<RoverTextures>,
     old_tiles: Query<Entity, With<MapTile>>,
 ) {
     let Some(mut transition) = transition else { return; };
@@ -377,6 +454,43 @@ fn run_transition(
     for tile in &old_tiles {
         commands.entity(tile).despawn();
     }
+
+    // Unload rover if exists (without despawning)
+    if let Ok((_, mut visibility, mut rover)) = rover_query.single_mut() {
+        if rover.loaded {
+            println!("Unloading rover...");
+            *visibility = Visibility::Hidden;
+            rover.loaded = false;
+        }
+    }
+
+    // Load or spawn rover
+    if let Some(&rover_spawn) = next.gateway_spawn_points.get("rover_spawn") {
+        // if rover already exists, load it
+        if let Ok((_, mut visibility, mut rover)) = rover_query.single_mut() {
+            println!("Loading rover...");
+            *visibility = Visibility::Visible;
+            rover.loaded = true;
+        } else {
+            // spawn rover
+            println!("Spawning rover...");
+            commands.spawn((
+                Sprite {
+                    image: rover_textures.east_empty.clone(),
+                    custom_size: Some(Vec2::new(ROVER_SIZE.x, ROVER_SIZE.y)),
+                    ..default()
+                },
+                Transform::from_xyz(rover_spawn.x, rover_spawn.y, -0.5),
+                Rover { velocity: Vec2::ZERO, occupied: false, loaded: true },
+                VehicleSpeed {
+                    slow: 200.,
+                    normal: 500.,
+                    boosting: 750.,
+                },
+            ));
+        }
+    }
+
 
     // Find spawn point in new zone's list
     if let Some(&entrance_point) = next.gateway_spawn_points.get(&transition.target_spawn) {
@@ -414,6 +528,7 @@ fn set_window_icon() {
     });
 }
 
+// ---- Main Entry Point ----
 fn main() {
     App::new()
         .add_plugins(
