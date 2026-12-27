@@ -721,7 +721,8 @@ fn transition_zones(
                     facing: Vec2::from_angle(0.),
                     animation_phase: 0.0,
                     occupied: false,
-                    loaded: true },
+                    loaded: true
+                },
                 VehicleSpeed {
                     reverse: 250.,
                     slow: 200.,
