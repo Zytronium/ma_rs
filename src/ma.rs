@@ -387,6 +387,8 @@ fn rover_input(
         } else {
             throttle = right_trigger - left_trigger;
         }
+        drifting |= controller.pressed(GamepadButton::LeftTrigger)
+            || controller.pressed(GamepadButton::RightTrigger);
 
         // Apply gear speed
         if controller.pressed(GamepadButton::South) {
@@ -445,7 +447,8 @@ fn rover_input(
     );
     rover.velocity = apply_rover_traction(rover.velocity, rover.facing, if drifting { ROVER_DRIFTING_TRACTION} else { ROVER_TRACTION }, time.delta_secs());
 
-    let turn_rate = rover_turn_rate(rover.facing, rover.velocity, throttle, steering_dir, speed.normal);
+    let turn_rate = rover_turn_rate(rover.facing, rover.velocity, throttle, steering_dir, speed.normal)
+        * if drifting { 1.5 } else { 1. };
     if turn_rate != 0. {
         let angle = (-rover.facing.x).atan2(rover.facing.y) - turn_rate * time.delta_secs();
         let rotation = Quat::from_rotation_z(angle);
