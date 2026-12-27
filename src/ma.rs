@@ -15,7 +15,17 @@ const VIEW_HEIGHT_GAME_PX: f32 = 160.0;
 const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
 const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
 const DOOR_RADIUS: f32 = TILE_SIZE * 1.5;
+const ROVER_INTERACTION_RADIUS: f32 = TILE_SIZE * 1.5;
 const ROVER_SIZE: Vec2 = Vec2::new(40. * 5., 40. * 5.);
+const ROVER_DECELERATION: f32 = 500.;
+const ROVER_ACCELERATION: f32 = 350.;
+const ROVER_TRACTION: f32 = 6.;
+const ROVER_DRIFTING_TRACTION: f32 = 0.25;
+const ROVER_TURN_SPEED: f32 = 1.5;
+
+// ---- Enums ----
+#[derive(Clone, Copy, PartialEq)]
+enum VehicleGear { Slow, Normal, Boosting }
 
 // ---- Plugins ----
 pub struct MainPlugin;
@@ -32,14 +42,16 @@ pub struct StartGame;
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (map::load_map, load_player_textures, load_rover_textures, game, start_music).chain());
-        app.add_systems(Update, (update_doors, player_input, move_player, orientate_player, detect_triggers, transition_zones).chain());
+        app.add_systems(Update, (update_doors, toggle_rover_mount, player_input, move_player, orientate_player, rover_input, move_rover, orientate_rover, detect_triggers, transition_zones).chain());
         /* Update systems order reasoning:
          * 1. we run update_doors first so players can enter a door one frame earlier than if we updated doors after moving the player. This is a personal preference and doesn't really matter much since it's only 1 frame of difference.
-         * 2. player_input comes next, before move_player since we have to record input before we can use it to move the player
-         * 3. move_player is the next logical choice and should always be right after player_input
-         * 4. orientate_player is the next logical choice since we just moved the player
-         * 5. next, we want to detect any triggers
-         * 6. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
+         * 2. toggle_rover_mount runs before player_input so mounting can stop player movement immediately
+         * 3. player_input comes next, before move_player since we have to record input before we can use it to move the player
+         * 4. move_player is the next logical choice and should always be right after player_input
+         * 5. orientate_player is the next logical choice since we just moved the player
+         * 6. rover_input, move_rover, and orientate_rover are next, in that order for the same reasons as above
+         * 7. then, we want to detect any triggers
+         * 8. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
          */
     }
 }
@@ -63,19 +75,9 @@ struct PlayerTextures {
 
 #[derive(Resource)]
 struct RoverTextures {
-    // NOTE: Will also have diagonal textures in the future
-    north_driving_1: Handle<Image>,
-    south_driving_1: Handle<Image>,
-    west_driving_1: Handle<Image>,
-    east_driving_1: Handle<Image>,
-    north_driving_2: Handle<Image>,
-    south_driving_2: Handle<Image>,
-    west_driving_2: Handle<Image>,
-    east_driving_2: Handle<Image>,
-    north_empty: Handle<Image>,
-    south_empty: Handle<Image>,
-    west_empty: Handle<Image>,
-    east_empty: Handle<Image>,
+    occupied_1: Handle<Image>,
+    occupied_2: Handle<Image>,
+    empty: Handle<Image>,
 }
 
 // ---- Components ----
@@ -87,7 +89,12 @@ struct Player {
 
 #[derive(Component)]
 struct Rover {
+    throttle: f32,
+    steering_dir: Vec2,
+    gear: VehicleGear,
     velocity: Vec2,
+    facing: Vec2,
+    animation_phase: f32,
     occupied: bool,
     loaded: bool,
     // NOTE: May add fuel, structural integrity, and upgrades in future
@@ -170,6 +177,7 @@ fn player_input(
     keys: Res<ButtonInput<KeyCode>>,
     controllers: Query<&Gamepad>,
     mut query: Query<(&mut Player, &PlayerSpeed)>,
+    rover_query: Query<&Rover>,
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
     transition: Option<Res<Transition>>,
 ) {
@@ -215,7 +223,7 @@ fn player_input(
     }
 
     // Only apply velocity if transition is not running
-    player.velocity = if transition.is_some() { Vec2::ZERO } else { dir };
+    player.velocity = if transition.is_some() || rover_query.iter().any(|rover| rover.occupied) { Vec2::ZERO } else { dir };
 
     if keys.just_pressed(KeyCode::F11) {
         if let Ok(mut window) = windows.single_mut() {
@@ -229,29 +237,81 @@ fn player_input(
 
 }
 
+fn toggle_rover_mount(
+    keys: Res<ButtonInput<KeyCode>>,
+    controllers: Query<&Gamepad>,
+    transition: Option<Res<Transition>>,
+    mut player_query: Query<(&mut Transform, &mut Visibility), With<Player>>,
+    mut rover_query: Query<(&mut Rover, &Transform), (With<Rover>, Without<Player>)>,
+    solids: Res<SolidGrid>,
+) {
+    if transition.is_some()
+        || !(keys.just_pressed(KeyCode::KeyF)
+            || controllers.iter().any(|controller| controller.just_pressed(GamepadButton::West)))
+    {
+        return;
+    }
+
+    let Ok((mut player_transform, mut player_visibility)) = player_query.single_mut() else { return; };
+    let Ok((mut rover, rover_transform)) = rover_query.single_mut() else { return; };
+
+    if rover.occupied {
+        let rover_center = rover_transform.translation.truncate();
+        let rover_half = ROVER_SIZE / 2.;
+        let directions = [Vec2::Y, Vec2::X, Vec2::NEG_Y, Vec2::NEG_X];
+        let dismount_position = directions.into_iter().find_map(|direction| {
+            let distance = if direction.x != 0. {
+                rover_half.x + HITBOX_HALF.x + 1.
+            } else {
+                rover_half.y + HITBOX_HALF.y + 1.
+            };
+            let candidate = rover_center + direction * distance - HITBOX_OFFSET;
+            (!hits_wall(candidate, &solids) && !hits_rover(candidate, rover_transform)).then_some(candidate)
+        });
+        let Some(position) = dismount_position else { return; };
+
+        rover.occupied = false;
+        *player_visibility = Visibility::Visible;
+        player_transform.translation.x = position.x;
+        player_transform.translation.y = position.y;
+    } else if rover.loaded
+        && is_near_rover(player_transform.translation.truncate(), rover_transform.translation.truncate())
+    {
+        rover.occupied = true;
+        *player_visibility = Visibility::Hidden;
+    }
+}
+
 fn move_player(
     mut player_query: Query<(&Player, &mut Transform)>,
     mut camera_query: Query<&mut Transform, (With<Camera2d>, Without<Player>)>,
-    rover_query: Query<&Transform, (With<Rover>, Without<Player>, Without<Camera2d>)>,
+    rover_query: Query<(&Rover, &Transform), (With<Rover>, Without<Player>, Without<Camera2d>)>,
     solids: Res<SolidGrid>,
     time: Res<Time>,
 ) {
     let (player, mut player_pos) = player_query.single_mut().unwrap();
     let mut camera = camera_query.single_mut().unwrap();
-    let rover_transform = rover_query.single().ok();
+    let rover = rover_query.single().ok();
+    if let Some((rover, rover_transform)) = rover {
+        if rover.occupied {
+            camera.translation.x = rover_transform.translation.x;
+            camera.translation.y = rover_transform.translation.y;
+            return;
+        }
+    }
     let time_delta = time.delta_secs();
     let mut pos = player_pos.translation.truncate();
 
     // Try and see if player movement will collide
     let try_x = Vec2::new(pos.x + player.velocity.x * time_delta, pos.y);
     if !hits_wall(try_x, &solids)
-        && rover_transform.map_or(true, |rover_transform| !hits_rover(try_x, rover_transform))
+        && rover.map_or(true, |(_, rover_transform)| !hits_rover(try_x, rover_transform))
     {
         pos.x = try_x.x;
     }
     let try_y = Vec2::new(pos.x, pos.y + player.velocity.y * time_delta);
     if !hits_wall(try_y, &solids)
-        && rover_transform.map_or(true, |rover_transform| !hits_rover(try_y, rover_transform))
+        && rover.map_or(true, |(_, rover_transform)| !hits_rover(try_y, rover_transform))
     {
         pos.y = try_y.y;
     }
@@ -289,6 +349,176 @@ fn orientate_player(mut query: Query<(&Player, &mut Sprite)>, textures: Res<Play
     }
 }
 
+fn rover_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    controllers: Query<&Gamepad>,
+    mut query: Query<(&mut Rover, &VehicleSpeed, &mut Transform)>,
+    solids: Res<SolidGrid>,
+    time: Res<Time>,
+) {
+    let q = query.single_mut().ok();
+    if q.is_none() {
+        return;
+    }
+    let (mut rover, speed, mut transform) = q.unwrap();
+    if !rover.occupied {
+        return;
+    }
+    let mut throttle = 0.;
+    let mut steering_dir = 0.;
+    let mut drifting = false;
+    let mut gear = VehicleGear::Normal;
+
+    // ---- Gamepad controls ----
+    if let Some(controller) = controllers.iter().next() {
+        // Apply steering based on horizontal joystick direction
+        let joystick = controller.left_stick();
+        if joystick.x.abs() >= 0.175 { // Deadzone
+            steering_dir = joystick.x.clamp(-1., 1.);
+        }
+
+        let right_trigger = controller.get(GamepadButton::RightTrigger2).unwrap_or(0.);
+        let left_trigger = controller.get(GamepadButton::LeftTrigger2).unwrap_or(0.);
+        let right_trigger = if right_trigger >= 0.1 { right_trigger } else { 0. };
+        let left_trigger = if left_trigger >= 0.1 { left_trigger } else { 0. };
+        if right_trigger > 0. && left_trigger > 0. {
+            throttle = 1.;
+            drifting = true;
+        } else {
+            throttle = right_trigger - left_trigger;
+        }
+
+        // Apply gear speed
+        if controller.pressed(GamepadButton::South) {
+            gear = VehicleGear::Boosting;
+        } else if controller.pressed(GamepadButton::East) {
+            gear = VehicleGear::Slow;
+        } else {
+            gear = VehicleGear::Normal;
+        }
+    }
+
+    if throttle == 0. && steering_dir == 0. { // no controller-based movement detected
+        // ---- Keyboard controls ----
+
+        // Compute velocity for rover (will be read in move_rover() later during this frame)
+        if keys.pressed(KeyCode::KeyW) { throttle += 1.; }
+        if keys.pressed(KeyCode::KeyS) { throttle -= 1.; }
+        if keys.pressed(KeyCode::KeyA) { steering_dir -= 1.; }
+        if keys.pressed(KeyCode::KeyD) { steering_dir += 1.; }
+        if keys.pressed(KeyCode::Space) { drifting = true; }
+    }
+
+    if gear == VehicleGear::Normal {
+        // Apply gear speed if no gear input from gamepad
+        if keys.pressed(KeyCode::ShiftLeft) {
+            gear = VehicleGear::Boosting;
+        } else if keys.pressed(KeyCode::ControlLeft) {
+            gear = VehicleGear::Slow;
+        } else {
+            gear = VehicleGear::Normal;
+        }
+    }
+
+    rover.gear = gear;
+
+    let target_speed = match rover.gear {
+        VehicleGear::Slow => { speed.slow }
+        VehicleGear::Normal => { speed.normal }
+        VehicleGear::Boosting => { speed.boosting }
+    };
+    let target_velocity = rover_target_velocity(
+        rover.facing,
+        rover.velocity,
+        throttle,
+        target_speed,
+        speed.slow
+    );
+
+    let is_decelerating = target_velocity.length_squared() < rover.velocity.length_squared()
+        && target_velocity.dot(rover.velocity) >= 0.;
+    let rate = if is_decelerating { ROVER_DECELERATION } else { ROVER_ACCELERATION };
+    rover.velocity = approach_velocity(
+        rover.velocity,
+        target_velocity,
+        rate * time.delta_secs(),
+    );
+    rover.velocity = apply_rover_traction(rover.velocity, rover.facing, if drifting { ROVER_DRIFTING_TRACTION} else { ROVER_TRACTION }, time.delta_secs());
+
+    let turn_rate = rover_turn_rate(rover.facing, rover.velocity, throttle, steering_dir, speed.normal);
+    if turn_rate != 0. {
+        let angle = (-rover.facing.x).atan2(rover.facing.y) - turn_rate * time.delta_secs();
+        let rotation = Quat::from_rotation_z(angle);
+        let position = transform.translation.truncate();
+
+        if can_move_rover_to(position, transform.rotation, position, rotation, &solids) {
+            transform.rotation = rotation;
+            rover.facing = (rotation * Vec3::Y).truncate();
+        }
+    }
+}
+
+fn move_rover(
+    mut rover_query: Query<(&mut Rover, &mut Transform), (With<Rover>, Without<Player>, Without<Camera2d>)>,
+    solids: Res<SolidGrid>,
+    time: Res<Time>,
+) {
+    let Ok((mut rover, mut rover_transform)) = rover_query.single_mut() else {
+        // NOTE: This not only skips if there are no rovers, but also if there are multiple.
+        // As of the writing of this comment, this should never happen. However, if a second
+        // rover is ever added, neither will be drivable because of this early return.
+        return;
+    };
+    if !rover.loaded || !rover.occupied {
+        return;
+    }
+
+    let time_delta = time.delta_secs();
+    let mut pos = rover_transform.translation.truncate();
+    let rotation = rover_transform.rotation;
+    let mut velocity = rover.velocity;
+
+    // Try and see if rover movement will collide
+    let try_x = Vec2::new(pos.x + rover.velocity.x * time_delta, pos.y);
+    if can_move_rover_to(pos, rotation, try_x, rotation, &solids) {
+        pos.x = try_x.x;
+    } else {
+        velocity.x = 0.;
+    }
+    let try_y = Vec2::new(pos.x, pos.y + rover.velocity.y * time_delta);
+    if can_move_rover_to(pos, rotation, try_y, rotation, &solids) {
+        pos.y = try_y.y;
+    } else {
+        velocity.y = 0.;
+    }
+
+    // Move rover
+    rover.velocity = velocity;
+    rover_transform.translation.x = pos.x;
+    rover_transform.translation.y = pos.y;
+}
+
+fn orientate_rover(mut query: Query<(&mut Rover, &mut Sprite)>, textures: Res<RoverTextures>, time: Res<Time>) {
+    let Ok((mut rover, mut sprite)) = query.single_mut() else {return; };
+
+    let moving = rover.velocity.length_squared() > 1.;
+    if moving {
+        rover.animation_phase = (rover.animation_phase + time.delta_secs() * rover.velocity.length() / 250. * 3.).fract();
+    } else {
+        rover.animation_phase = 0.;
+    }
+
+    let image = if !moving && !rover.occupied {
+        &textures.empty
+    } else if rover.animation_phase < 0.5 {
+        &textures.occupied_1
+    } else {
+        &textures.occupied_2
+    };
+
+    sprite.image = image.clone();
+}
+
 fn load_player_textures(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(PlayerTextures {
         front: asset_server.load("astronaut_front.png"),
@@ -300,18 +530,9 @@ fn load_player_textures(mut commands: Commands, asset_server: Res<AssetServer>) 
 
 fn load_rover_textures(mut commands: Commands, asset_server: Res<AssetServer>) {
     commands.insert_resource(RoverTextures {
-        north_driving_1: asset_server.load("rover_driving_north_1.png"),
-        south_driving_1: asset_server.load("rover_driving_south_1.png"),
-        west_driving_1: asset_server.load("rover_driving_west_1.png"),
-        east_driving_1: asset_server.load("rover_driving_east_1.png"),
-        north_driving_2: asset_server.load("rover_driving_north_2.png"),
-        south_driving_2: asset_server.load("rover_driving_south_2.png"),
-        west_driving_2: asset_server.load("rover_driving_west_2.png"),
-        east_driving_2: asset_server.load("rover_driving_east_2.png"),
-        north_empty: asset_server.load("rover_north.png"),
-        south_empty: asset_server.load("rover_south.png"),
-        west_empty: asset_server.load("rover_west.png"),
-        east_empty: asset_server.load("rover_east.png"),
+        occupied_1: asset_server.load("rover_driving_north_1.png"),
+        occupied_2: asset_server.load("rover_driving_north_2.png"),
+        empty: asset_server.load("rover_north.png"),
     });
 }
 
@@ -387,6 +608,14 @@ fn hits_rover(pos: Vec2, rover_transform: &Transform) -> bool {
         && delta.y < HITBOX_HALF.y + rover_half.y
 }
 
+fn is_near_rover(player_pos: Vec2, rover_pos: Vec2) -> bool {
+    let player_center = player_pos + HITBOX_OFFSET;
+    let rover_half = ROVER_SIZE / 2.;
+    let distance_to_hitbox = (player_center - rover_pos).abs() - (HITBOX_HALF + rover_half);
+
+    distance_to_hitbox.max(Vec2::ZERO).length() <= ROVER_INTERACTION_RADIUS
+}
+
 fn detect_triggers(
     mut commands: Commands,
     transition: Option<Res<Transition>>,
@@ -458,7 +687,6 @@ fn transition_zones(
     // Unload rover if exists (without despawning)
     if let Ok((_, mut visibility, mut rover)) = rover_query.single_mut() {
         if rover.loaded {
-            println!("Unloading rover...");
             *visibility = Visibility::Hidden;
             rover.loaded = false;
         }
@@ -468,24 +696,31 @@ fn transition_zones(
     if let Some(&rover_spawn) = next.gateway_spawn_points.get("rover_spawn") {
         // if rover already exists, load it
         if let Ok((_, mut visibility, mut rover)) = rover_query.single_mut() {
-            println!("Loading rover...");
             *visibility = Visibility::Visible;
             rover.loaded = true;
         } else {
             // spawn rover
-            println!("Spawning rover...");
             commands.spawn((
                 Sprite {
-                    image: rover_textures.east_empty.clone(),
+                    image: rover_textures.empty.clone(),
                     custom_size: Some(Vec2::new(ROVER_SIZE.x, ROVER_SIZE.y)),
                     ..default()
                 },
-                Transform::from_xyz(rover_spawn.x, rover_spawn.y, -0.5),
-                Rover { velocity: Vec2::ZERO, occupied: false, loaded: true },
+                Transform::from_xyz(rover_spawn.x, rover_spawn.y, -0.5)
+                    .with_rotation(Quat::from_rotation_z(-std::f32::consts::FRAC_PI_2)),
+                Rover {
+                    throttle: 0.0,
+                    steering_dir: Vec2::from_angle(0.),
+                    gear: VehicleGear::Normal,
+                    velocity: Vec2::ZERO,
+                    facing: Vec2::from_angle(0.),
+                    animation_phase: 0.0,
+                    occupied: false,
+                    loaded: true },
                 VehicleSpeed {
                     slow: 200.,
                     normal: 500.,
-                    boosting: 750.,
+                    boosting: 700.,
                 },
             ));
         }
@@ -526,6 +761,143 @@ fn set_window_icon() {
             window.set_window_icon(Some(icon.clone()));
         }
     });
+}
+
+// ---- Helpers ----
+fn rover_target_velocity(
+    facing: Vec2,
+    current_velocity: Vec2,
+    throttle: f32,
+    forward_speed: f32,
+    reverse_speed: f32,
+) -> Vec2 {
+    if throttle > 0. {
+        facing * forward_speed * throttle
+    } else if throttle < 0. {
+        if current_velocity.dot(facing) > 0. {
+            Vec2::ZERO
+        } else {
+            -facing * reverse_speed * -throttle
+        }
+    } else {
+        Vec2::ZERO
+    }
+}
+
+fn approach_velocity(current: Vec2, target: Vec2, max_delta: f32) -> Vec2 {
+    let delta = target - current;
+    let distance = delta.length();
+
+    if distance <= max_delta || distance == 0. {
+        target
+    } else {
+        current + delta / distance * max_delta
+    }
+}
+
+fn apply_rover_traction(velocity: Vec2, facing: Vec2, traction: f32, delta_secs: f32) -> Vec2 {
+    let lateral_velocity = velocity - facing * velocity.dot(facing);
+    velocity - lateral_velocity * (1. - (-traction * delta_secs).exp())
+}
+
+fn rover_turn_rate(facing: Vec2, velocity: Vec2, throttle: f32, steering: f32, reference_speed: f32) -> f32 {
+    let signed_speed = velocity.dot(facing);
+    let turn_direction = if throttle == 0. { signed_speed.signum() } else { throttle.signum() };
+    if velocity.length() <= 0.01 || steering == 0. || turn_direction == 0. {
+        return 0.;
+    }
+
+    let speed_factor = (velocity.length() / reference_speed).clamp(0., 1.);
+    steering * ROVER_TURN_SPEED * speed_factor * turn_direction
+}
+
+fn can_move_rover_to(
+    current: Vec2,
+    current_rotation: Quat,
+    candidate: Vec2,
+    candidate_rotation: Quat,
+    solids: &SolidGrid,
+) -> bool {
+    let half_size = ROVER_SIZE / 2.;
+    let current_axes = rotation_axes(current_rotation);
+    let candidate_axes = rotation_axes(candidate_rotation);
+    let current_bounds = rotated_rect_aabb_half_extents(half_size, current_rotation);
+    let candidate_bounds = rotated_rect_aabb_half_extents(half_size, candidate_rotation);
+    let bounds = current_bounds.max(candidate_bounds);
+    let min = (current.min(candidate) - bounds) / TILE_SIZE;
+    let max = (current.max(candidate) + bounds - Vec2::splat(0.001)) / TILE_SIZE;
+    let (x0, x1) = (min.x.floor() as i32, max.x.floor() as i32);
+    let (y0, y1) = (min.y.floor() as i32, max.y.floor() as i32);
+
+    for cx in x0..=x1 {
+        for cy in y0..=y1 {
+            if !solids.0.contains(&(cx, cy)) { continue; }
+            let solid_center = Vec2::new(
+                (cx as f32 + 0.5) * TILE_SIZE,
+                (cy as f32 + 0.5) * TILE_SIZE,
+            );
+            let current_depth = rectangle_penetration(
+                current, half_size, current_axes, solid_center, Vec2::splat(TILE_SIZE / 2.), [Vec2::X, Vec2::Y],
+            );
+            let candidate_depth = rectangle_penetration(
+                candidate, half_size, candidate_axes, solid_center, Vec2::splat(TILE_SIZE / 2.), [Vec2::X, Vec2::Y],
+            );
+
+            if candidate_depth.is_some_and(|new_depth| {
+                current_depth.is_none_or(|old_depth| new_depth > old_depth + 0.001)
+            }) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn rectangle_penetration(
+    center_a: Vec2, half_a: Vec2, axes_a: [Vec2; 2],
+    center_b: Vec2, half_b: Vec2, axes_b: [Vec2; 2],
+) -> Option<f32> {
+    let delta = center_b - center_a;
+    let mut smallest_overlap = f32::INFINITY;
+    for axis in axes_a.into_iter().chain(axes_b) {
+        let radius_a = half_a.x * axis.dot(axes_a[0]).abs()
+            + half_a.y * axis.dot(axes_a[1]).abs();
+        let radius_b = half_b.x * axis.dot(axes_b[0]).abs()
+            + half_b.y * axis.dot(axes_b[1]).abs();
+        let overlap = radius_a + radius_b - delta.dot(axis).abs();
+        if overlap <= 0. { return None; }
+        smallest_overlap = smallest_overlap.min(overlap);
+    }
+    Some(smallest_overlap)
+}
+
+fn rotation_axes(rotation: Quat) -> [Vec2; 2] {
+    [
+        (rotation * Vec3::X).truncate(),
+        (rotation * Vec3::Y).truncate(),
+    ]
+}
+
+fn rotated_rect_aabb_half_extents(half: Vec2, rotation: Quat) -> Vec2 {
+    let axes = rotation_axes(rotation);
+    Vec2::new(
+        half.x * axes[0].x.abs() + half.y * axes[1].x.abs(),
+        half.x * axes[0].y.abs() + half.y * axes[1].y.abs(),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rover_turn_rate_stays_steady_as_facing_changes() {
+        let velocity = Vec2::new(0., 500.);
+        let aligned_rate = rover_turn_rate(Vec2::Y, velocity, 1., 1., 500.);
+        let perpendicular_rate = rover_turn_rate(Vec2::X, velocity, 1., 1., 500.);
+
+        assert_eq!(aligned_rate, perpendicular_rate);
+    }
 }
 
 // ---- Main Entry Point ----
