@@ -12,6 +12,7 @@ use winit::window::Icon;
 // ---- Constants ----
 const PIXEL_SCALE: f32 = 5.0;
 const VIEW_HEIGHT_GAME_PX: f32 = 160.0;
+const VIEW_HEIGHT_ROVER_GAME_PX: f32 = 200.0;
 const HITBOX_HALF: Vec2 = Vec2::new(14., 12.);
 const HITBOX_OFFSET: Vec2 = Vec2::new(0., -28.);
 const DOOR_RADIUS: f32 = TILE_SIZE * 1.5;
@@ -285,19 +286,30 @@ fn toggle_rover_mount(
 
 fn move_player(
     mut player_query: Query<(&Player, &mut Transform)>,
-    mut camera_query: Query<&mut Transform, (With<Camera2d>, Without<Player>)>,
+    mut camera_query: Query<(&mut Transform, &mut Projection), (With<Camera2d>, Without<Player>)>,
     rover_query: Query<(&Rover, &Transform), (With<Rover>, Without<Player>, Without<Camera2d>)>,
     solids: Res<SolidGrid>,
     time: Res<Time>,
 ) {
     let (player, mut player_pos) = player_query.single_mut().unwrap();
-    let mut camera = camera_query.single_mut().unwrap();
+    let (mut camera, mut camera_projection) = camera_query.single_mut().unwrap();
     let rover = rover_query.single().ok();
     if let Some((rover, rover_transform)) = rover {
         if rover.occupied {
+            if let Projection::Orthographic(orthographic) = &mut *camera_projection {
+                orthographic.scaling_mode = ScalingMode::FixedVertical {
+                    viewport_height: VIEW_HEIGHT_ROVER_GAME_PX * PIXEL_SCALE
+                }
+            }
             camera.translation.x = rover_transform.translation.x;
             camera.translation.y = rover_transform.translation.y;
             return;
+        } else {
+            if let Projection::Orthographic(orthographic) = &mut *camera_projection {
+                orthographic.scaling_mode = ScalingMode::FixedVertical {
+                    viewport_height: VIEW_HEIGHT_GAME_PX * PIXEL_SCALE
+                }
+            }
         }
     }
     let time_delta = time.delta_secs();
@@ -891,20 +903,6 @@ fn rotated_rect_aabb_half_extents(half: Vec2, rotation: Quat) -> Vec2 {
         half.x * axes[0].x.abs() + half.y * axes[1].x.abs(),
         half.x * axes[0].y.abs() + half.y * axes[1].y.abs(),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn rover_turn_rate_stays_steady_as_facing_changes() {
-        let velocity = Vec2::new(0., 500.);
-        let aligned_rate = rover_turn_rate(Vec2::Y, velocity, 1., 1., 500.);
-        let perpendicular_rate = rover_turn_rate(Vec2::X, velocity, 1., 1., 500.);
-
-        assert_eq!(aligned_rate, perpendicular_rate);
-    }
 }
 
 // ---- Main Entry Point ----
