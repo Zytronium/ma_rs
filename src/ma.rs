@@ -25,7 +25,7 @@ const ROVER_TURN_SPEED: f32 = 1.5;
 
 // ---- Enums ----
 #[derive(Clone, Copy, PartialEq)]
-enum VehicleGear { Slow, Normal, Boosting }
+enum VehicleGear { Reverse, Slow, Normal, Boosting }
 
 // ---- Plugins ----
 pub struct MainPlugin;
@@ -109,6 +109,7 @@ struct PlayerSpeed {
 
 #[derive(Component)]
 struct VehicleSpeed {
+    reverse: f32,
     slow: f32,
     normal: f32,
     boosting: f32,
@@ -425,6 +426,7 @@ fn rover_input(
     rover.gear = gear;
 
     let target_speed = match rover.gear {
+        VehicleGear::Reverse => { speed.reverse }
         VehicleGear::Slow => { speed.slow }
         VehicleGear::Normal => { speed.normal }
         VehicleGear::Boosting => { speed.boosting }
@@ -434,7 +436,7 @@ fn rover_input(
         rover.velocity,
         throttle,
         target_speed,
-        speed.slow
+        speed.reverse
     );
 
     let is_decelerating = target_velocity.length_squared() < rover.velocity.length_squared()
@@ -721,9 +723,10 @@ fn transition_zones(
                     occupied: false,
                     loaded: true },
                 VehicleSpeed {
+                    reverse: 250.,
                     slow: 200.,
                     normal: 500.,
-                    boosting: 700.,
+                    boosting: 800.,
                 },
             ));
         }
