@@ -4,7 +4,7 @@ mod map;
 use map::{Door, DoorState, SolidGrid, TILE_SIZE, ZoneData, MapTile, load_zone};
 use bevy::prelude::*;
 use bevy::window::{MonitorSelection, PresentMode, PrimaryWindow, WindowMode, WindowResolution};
-use bevy::audio::Volume;
+use bevy::audio::{AudioSink, AudioSinkPlayback, Volume};
 use bevy::camera::ScalingMode;
 use bevy::winit::WINIT_WINDOWS;
 use winit::window::Icon;
@@ -23,6 +23,9 @@ const ROVER_ACCELERATION: f32 = 350.;
 const ROVER_TRACTION: f32 = 6.;
 const ROVER_DRIFTING_TRACTION: f32 = 0.25;
 const ROVER_TURN_SPEED: f32 = 1.5;
+const ROVER_ENGINE_FADE_SECONDS: f32 = 0.333;
+const ROVER_ENGINE_IDLE_VOLUME: f32 = 0.25;
+const ROVER_ENGINE_MAX_VOLUME: f32 = 0.95;
 
 // ---- Enums ----
 #[derive(Clone, Copy, PartialEq)]
@@ -42,15 +45,15 @@ pub struct StartGame;
 
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, (map::load_map, load_player_textures, load_rover_textures, game, start_music).chain());
-        app.add_systems(Update, (update_doors, toggle_rover_mount, player_input, move_player, orientate_player, rover_input, move_rover, orientate_rover, detect_triggers, transition_zones).chain());
+        app.add_systems(Startup, (map::load_map, load_player_textures, load_rover_textures, game, start_music, start_rover_engine).chain());
+        app.add_systems(Update, (update_doors, toggle_rover_mount, player_input, move_player, orientate_player, rover_input, move_rover, update_rover_engine_sound, orientate_rover, detect_triggers, transition_zones).chain());
         /* Update systems order reasoning:
          * 1. we run update_doors first so players can enter a door one frame earlier than if we updated doors after moving the player. This is a personal preference and doesn't really matter much since it's only 1 frame of difference.
          * 2. toggle_rover_mount runs before player_input so mounting can stop player movement immediately
          * 3. player_input comes next, before move_player since we have to record input before we can use it to move the player
          * 4. move_player is the next logical choice and should always be right after player_input
          * 5. orientate_player is the next logical choice since we just moved the player
-         * 6. rover_input, move_rover, and orientate_rover are next, in that order for the same reasons as above
+         * 6. rover_input, move_rover, rover engine audio, and orientate_rover are next, in that order for the same reasons as above
          * 7. then, we want to detect any triggers
          * 8. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
          */
@@ -99,6 +102,11 @@ struct Rover {
     occupied: bool,
     loaded: bool,
     // NOTE: May add fuel, structural integrity, and upgrades in future
+}
+
+#[derive(Component)]
+struct RoverEngineAudio {
+    fade: f32,
 }
 
 #[derive(Component)]
@@ -173,6 +181,43 @@ fn start_music(mut commands: Commands, asset_server: Res<AssetServer>) {
         AudioPlayer::new(asset_server.load("music/chopsticks.mp3")),
         PlaybackSettings::LOOP.with_volume(Volume::Linear(0.333)),
         ));
+}
+
+fn start_rover_engine(mut commands: Commands, asset_server: Res<AssetServer>) {
+    commands.spawn((
+        AudioPlayer::new(asset_server.load("sound_effects/motor.mp3")),
+        PlaybackSettings::LOOP.with_volume(Volume::Linear(0.)),
+        RoverEngineAudio { fade: 0. },
+    ));
+}
+
+fn update_rover_engine_sound(
+    mut audio_query: Query<(&mut AudioSink, &mut RoverEngineAudio)>,
+    rover_query: Query<(&Rover, &VehicleSpeed)>,
+    time: Res<Time>,
+) {
+    let Ok((mut sink, mut engine_audio)) = audio_query.single_mut() else { return; };
+    let (active, target_volume, target_pitch) = if let Ok((rover, speed)) = rover_query.single() {
+        let speed_factor = (rover.velocity.length() / speed.boosting.max(1.)).clamp(0., 1.);
+        let active = rover.occupied && rover.loaded;
+        let target_volume = if active {
+            ROVER_ENGINE_IDLE_VOLUME
+                + (ROVER_ENGINE_MAX_VOLUME - ROVER_ENGINE_IDLE_VOLUME) * speed_factor
+        } else {
+            0.
+        };
+        let target_pitch = if active { 1. + speed_factor * 1.75 } else { 1. };
+        (active, target_volume, target_pitch)
+    } else {
+        (false, 0., 1.)
+    };
+
+    let target_fade = if active { 1. } else { 0. };
+    let max_fade_change = time.delta_secs() / ROVER_ENGINE_FADE_SECONDS;
+    engine_audio.fade += (target_fade - engine_audio.fade)
+        .clamp(-max_fade_change, max_fade_change);
+    sink.set_volume(Volume::Linear(target_volume * engine_audio.fade));
+    sink.set_speed(target_pitch);
 }
 
 fn player_input(
