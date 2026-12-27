@@ -1094,6 +1094,42 @@
                  "width":16,
                  "x":2272,
                  "y":1688
+                }, 
+                {
+                 "height":8,
+                 "id":21,
+                 "name":"door_surface_b_trigger",
+                 "opacity":1,
+                 "properties":[
+                        {
+                         "name":"target_map",
+                         "type":"string",
+                         "value":"mineshaft_entrance"
+                        }, 
+                        {
+                         "name":"target_spawn",
+                         "type":"string",
+                         "value":"door_mineshaft_entrance_a_arrive"
+                        }],
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":16,
+                 "x":1920,
+                 "y":256
+                }, 
+                {
+                 "height":0,
+                 "id":22,
+                 "name":"door_surface_b_arrive",
+                 "opacity":1,
+                 "point":true,
+                 "rotation":0,
+                 "type":"",
+                 "visible":true,
+                 "width":0,
+                 "x":1928,
+                 "y":280
                 }],
          "opacity":1,
          "type":"objectgroup",
@@ -1126,7 +1162,7 @@
          "y":0
         }],
  "nextlayerid":7,
- "nextobjectid":21,
+ "nextobjectid":23,
  "orientation":"orthogonal",
  "renderorder":"right-down",
  "tiledversion":"1.12.2",
