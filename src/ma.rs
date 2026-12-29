@@ -8,6 +8,8 @@ use bevy::audio::{AudioSink, AudioSinkPlayback, Volume};
 use bevy::camera::ScalingMode;
 use bevy::winit::WINIT_WINDOWS;
 use winit::window::Icon;
+#[cfg(target_os = "windows")]
+use winit::platform::windows::WindowExtWindows;
 
 // ---- Constants ----
 const PIXEL_SCALE: f32 = 5.0;
@@ -807,7 +809,7 @@ fn transition_zones(
     transition.timer.reset();
 }
 
-fn set_window_icon() {
+fn set_window_icon(_non_send: bevy::ecs::system::NonSendMarker) {
     let image = image::load_from_memory_with_format(
         include_bytes!("../assets/icon.png"),
         image::ImageFormat::Png,
@@ -823,6 +825,8 @@ fn set_window_icon() {
         let windows = winit_windows.borrow();
         for window in windows.windows.values() {
             window.set_window_icon(Some(icon.clone()));
+            #[cfg(target_os = "windows")]
+            window.set_taskbar_icon(Some(icon.clone()));
         }
     });
 }

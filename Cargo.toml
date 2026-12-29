@@ -20,6 +20,7 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+debug = false
 
 [profile.release]
 codegen-units = 1
