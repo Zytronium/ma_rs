@@ -48,16 +48,17 @@ pub struct StartGame;
 impl Plugin for StartGame {
     fn build(&self, app: &mut App) {
         app.add_systems(Startup, (map::load_map, load_player_textures, load_rover_textures, game, start_music, start_rover_engine).chain());
-        app.add_systems(Update, (update_doors, toggle_rover_mount, player_input, move_player, orientate_player, rover_input, move_rover, update_rover_engine_sound, orientate_rover, detect_triggers, transition_zones).chain());
+        app.add_systems(Update, (update_doors, toggle_rover_mount, simulate_oxygen, player_input, move_player, orientate_player, rover_input, move_rover, update_rover_engine_sound, orientate_rover, detect_triggers, transition_zones).chain());
         /* Update systems order reasoning:
          * 1. we run update_doors first so players can enter a door one frame earlier than if we updated doors after moving the player. This is a personal preference and doesn't really matter much since it's only 1 frame of difference.
          * 2. toggle_rover_mount runs before player_input so mounting can stop player movement immediately
-         * 3. player_input comes next, before move_player since we have to record input before we can use it to move the player
-         * 4. move_player is the next logical choice and should always be right after player_input
-         * 5. orientate_player is the next logical choice since we just moved the player
-         * 6. rover_input, move_rover, rover engine audio, and orientate_rover are next, in that order for the same reasons as above
-         * 7. then, we want to detect any triggers
-         * 8. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
+         * 3. simulate_oxygen runs after rover mount so that it can correctly determine whether to deplete or refill oxygen if the player just entered or exited the rover, and before player movement so low oxygen affects player movement this frame
+         * 4. player_input comes next, before move_player since we have to record input before we can use it to move the player
+         * 5. move_player is the next logical choice and should always be right after player_input
+         * 6. orientate_player is the next logical choice since we just moved the player
+         * 7. rover_input, move_rover, rover engine audio, and orientate_rover are next, in that order for the same reasons as above
+         * 8. then, we want to detect any triggers
+         * 9. finally, right after detecting triggers, we should run the transition fade if needed. This should always be right after detect_triggers, and doesn't have to be last.
          */
     }
 }
@@ -90,7 +91,9 @@ struct RoverTextures {
 #[derive(Component)]
 struct Player {
     velocity: Vec2,
-    // NOTE: May add health, hunger, thirst, and oxygen in future
+    oxygen: f32,
+    breath: f32, // oxygen left in lungs - counts down from 20.0 while suffocating and helps determine severity of suffocation affects
+    // NOTE: May add health, hunger, and maybe even thirst in future
 }
 
 #[derive(Component)]
@@ -169,7 +172,7 @@ fn game(mut commands: Commands, textures: Res<PlayerTextures>, zone: Res<ZoneDat
             ..default()
         },
         Transform::from_xyz(player_spawn_pos.x, player_spawn_pos.y, 0.),
-        Player { velocity: Vec2::ZERO },
+        Player { velocity: Vec2::ZERO, oxygen: 100.0, breath: 10.0 },
         PlayerSpeed {
             normal: 250.,
             running: 400.,
@@ -220,6 +223,50 @@ fn update_rover_engine_sound(
         .clamp(-max_fade_change, max_fade_change);
     sink.set_volume(Volume::Linear(target_volume * engine_audio.fade));
     sink.set_speed(target_pitch);
+}
+
+fn simulate_oxygen(
+    mut player_query: Query<&mut Player>,
+    rover_query: Query<&Rover>,
+    zone: Res<ZoneData>,
+    time: Res<Time>,
+) {
+    let mut player = player_query.single_mut().unwrap();
+    let driving_rover = if let Ok(rover) = rover_query.single() {
+        rover.occupied
+    } else { false };
+    let current_zone = &zone.name;
+
+    if (current_zone == "surface" || current_zone == "the_mines") && !driving_rover {
+        if player.oxygen >= 0.1 {
+            // Deplete oxygen meter by 2% every second
+            // TODO: once O2 meter gets below 0.5%, slow depletion exponentially
+            let o2_depletion = time.delta_secs() * 2.;
+            player.oxygen -= o2_depletion;
+        } else {
+            // Deplete player's final breath by 1 every second
+            player.breath = (player.breath - time.delta_secs()).clamp(0.0, 10.0);
+            // TODO: simulate suffocation effects (slower speed, dimmer screen, quieter music, & no running)
+        }
+    } else if driving_rover {
+        // Refill oxygen meter by 2.5% every second
+        let o2_refill = time.delta_secs() * 2.5;
+        player.oxygen = (player.oxygen + o2_refill).clamp(0.0, 100.0);
+
+        // Refill player's breath
+        player.breath = 10.0;
+        // TODO: undo any active suffocation effects
+    } else {
+        // Refill oxygen meter by 5% every second
+        let o2_refill = time.delta_secs() * 5.;
+        player.oxygen = (player.oxygen + o2_refill).clamp(0.0, 100.0);
+
+        // Refill player's breath
+        player.breath = 10.0;
+        // TODO: undo any active suffocation effects
+    }
+
+    println!("Player O2 meter: {:.1}%", player.oxygen);
 }
 
 fn player_input(
